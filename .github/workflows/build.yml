@@ -65,9 +65,13 @@ jobs:
       - name: Install LLVM
         if: matrix.os == 'windows'
         uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0  # v2
+        # The windows-2025 image ships Visual Studio 18, whose STL rejects Clang
+        # older than 22. The action's version list ends at 21.1.8, so the
+        # installer URL is given directly.
         with:
-          version: "20"
-          directory: "${{ runner.temp }}/llvm-20"
+          version: "22.1.8"
+          force-url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe
+          directory: "${{ runner.temp }}/llvm-22"
 
       - name: Configure LLVM environment
         if: matrix.os == 'windows'
