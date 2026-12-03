@@ -34,7 +34,13 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
-const CHILD_SERVICE_CLOSE_TIMEOUT_SECS: u64 = 5;
+// rmcp's child transport waits 3s after closing stdin, then since 3.9 sends
+// SIGTERM and waits 3s more before SIGKILL. A wedged worker ignores both, so
+// the pool kills it after CHILD_EXIT_GRACE. That grace plus the time to reap
+// must stay under CHILD_SERVICE_CLOSE_TIMEOUT, or retirement returns while
+// the worker still holds its database lock.
+const CHILD_EXIT_GRACE: Duration = Duration::from_secs(3);
+const CHILD_SERVICE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHILD_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const POOL_ACQUIRE_CAPACITY: usize = 64;
 pub(crate) const CHILD_TIMEOUT_GRACE_SECS: u64 = 10;
@@ -850,11 +856,31 @@ impl WorkerPool {
         }
     }
 
+    async fn close_worker_service(
+        worker_id: usize,
+        mut service: RunningService<RoleClient, ParentClientHandler>,
+        pid: Option<u32>,
+    ) {
+        let close = service.close_with_timeout(CHILD_SERVICE_CLOSE_TIMEOUT);
+        tokio::pin!(close);
+        if tokio::time::timeout(CHILD_EXIT_GRACE, &mut close)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            kill_unresponsive_worker(worker_id, pid);
+        }
+        #[cfg(not(unix))]
+        let _ = (worker_id, pid);
+        let _ = close.await;
+    }
+
     async fn finish_dead_worker(worker_id: usize, mut dead: DeadWorker) {
-        if let Some(mut service) = dead.service.take() {
-            let _ = service
-                .close_with_timeout(Duration::from_secs(CHILD_SERVICE_CLOSE_TIMEOUT_SECS))
-                .await;
+        if let Some(service) = dead.service.take() {
+            Self::close_worker_service(worker_id, service, dead.pid).await;
         }
         if let Some(artifacts) = dead.pending_open_artifacts.take() {
             artifacts.cleanup_after_worker_loss(dead.pid).await;
@@ -3907,6 +3933,25 @@ fn require_lease_generation(
         "Refusing a pooled operation bound to a replaced database generation"
     );
     Err(ToolError::DatabaseReplaced)
+}
+
+/// SIGKILL a worker that outlived its exit grace. The pid is still this
+/// worker's: only rmcp's close task reaps it, and that task has not finished.
+#[cfg(unix)]
+fn kill_unresponsive_worker(worker_id: usize, pid: u32) {
+    let Some(target) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        warn!(worker_id, pid, "worker pid is not a signalable process id");
+        return;
+    };
+    // SAFETY: kill takes plain integers and touches no memory. `target` is
+    // strictly positive, so it names one process, never a process group.
+    if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
+        return;
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ESRCH) {
+        warn!(worker_id, pid, %error, "failed to kill unresponsive IDA child worker");
+    }
 }
 
 fn release_error_retires_worker(err: &ToolError) -> bool {
