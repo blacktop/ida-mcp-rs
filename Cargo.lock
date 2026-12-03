@@ -1123,7 +1123,7 @@ dependencies = [
 [[package]]
 name = "idalib"
 version = "0.7.6+9.5.261026"
-source = "git+https://github.com/blacktop/idalib.git?rev=ba2644480f2f000bc14bf0b7bbd60876f18ec9b7#ba2644480f2f000bc14bf0b7bbd60876f18ec9b7"
+source = "git+https://github.com/blacktop/idalib.git?rev=9004341f7ef5e322681aaeda269657af645a0ce9#9004341f7ef5e322681aaeda269657af645a0ce9"
 dependencies = [
  "anyhow",
  "autocxx",
@@ -1137,7 +1137,7 @@ dependencies = [
 [[package]]
 name = "idalib-build"
 version = "0.7.6+9.5.261026"
-source = "git+https://github.com/blacktop/idalib.git?rev=ba2644480f2f000bc14bf0b7bbd60876f18ec9b7#ba2644480f2f000bc14bf0b7bbd60876f18ec9b7"
+source = "git+https://github.com/blacktop/idalib.git?rev=9004341f7ef5e322681aaeda269657af645a0ce9#9004341f7ef5e322681aaeda269657af645a0ce9"
 dependencies = [
  "anyhow",
  "idalib-sys",
@@ -1146,7 +1146,7 @@ dependencies = [
 [[package]]
 name = "idalib-sys"
 version = "0.7.6+9.5.261026"
-source = "git+https://github.com/blacktop/idalib.git?rev=ba2644480f2f000bc14bf0b7bbd60876f18ec9b7#ba2644480f2f000bc14bf0b7bbd60876f18ec9b7"
+source = "git+https://github.com/blacktop/idalib.git?rev=9004341f7ef5e322681aaeda269657af645a0ce9#9004341f7ef5e322681aaeda269657af645a0ce9"
 dependencies = [
  "anyhow",
  "autocxx",
@@ -2213,7 +2213,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

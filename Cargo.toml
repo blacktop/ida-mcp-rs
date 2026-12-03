@@ -12,7 +12,7 @@ categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-idalib = { git = "https://github.com/blacktop/idalib.git", rev = "ba2644480f2f000bc14bf0b7bbd60876f18ec9b7" }
+idalib = { git = "https://github.com/blacktop/idalib.git", rev = "9004341f7ef5e322681aaeda269657af645a0ce9" }
 rmcp = { version = "3.6", features = ["server", "client", "transport-io", "transport-child-process", "transport-streamable-http-server", "elicitation", "request-state", "schemars"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "net", "signal", "process", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt", "codec"] }
@@ -45,7 +45,7 @@ windows-sys = { version = "0.61", features = [
 
 [build-dependencies]
 cc = "1"
-idalib-build = { git = "https://github.com/blacktop/idalib.git", rev = "ba2644480f2f000bc14bf0b7bbd60876f18ec9b7", package = "idalib-build" }
+idalib-build = { git = "https://github.com/blacktop/idalib.git", rev = "9004341f7ef5e322681aaeda269657af645a0ce9", package = "idalib-build" }
 
 [dev-dependencies]
 jsonschema = { version = "0.58.5", default-features = false }
