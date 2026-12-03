@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "ida-mcp"
-version = "9.5.1"
+version = "9.5.2"
 dependencies = [
  "anyhow",
  "axum",
