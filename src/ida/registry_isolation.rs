@@ -105,7 +105,7 @@ fn snapshot_owner(name: &str) -> SnapshotOwner {
     SnapshotOwner::Process(pid)
 }
 
-fn process_is_running(pid: u32) -> bool {
+pub(crate) fn process_is_running(pid: u32) -> bool {
     // SAFETY: OpenProcess does not borrow caller-owned memory. Failure with
     // ERROR_INVALID_PARAMETER means the PID does not exist; other failures
     // are treated as live so access restrictions cannot cause unsafe reaping.
@@ -123,7 +123,8 @@ fn process_is_running(pid: u32) -> bool {
         _ => {
             warn!(
                 pid,
-                status, "Could not determine registry snapshot owner state; preserving it"
+                status,
+                "Could not determine whether the process is running; treating it as running"
             );
             true
         }

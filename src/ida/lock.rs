@@ -332,7 +332,7 @@ fn lock_path_names_file(_file: &File, _path: &Path) -> bool {
 
 /// Check if a process with the given PID is still running.
 #[cfg(unix)]
-fn is_process_running(pid: u32) -> bool {
+pub(crate) fn is_process_running(pid: u32) -> bool {
     // Send signal 0 to check if process exists
     // SAFETY: kill with signal 0 is safe - it doesn't actually send a signal,
     // just checks if the process exists and we have permission to signal it.
@@ -348,7 +348,7 @@ fn is_process_running(pid: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_process_running(_pid: u32) -> bool {
+pub(crate) fn is_process_running(_pid: u32) -> bool {
     // On non-Unix platforms, assume process might be running
     // This is conservative - won't clean up locks that might be stale
     true

@@ -17,17 +17,22 @@ use crate::ida::handlers::{
     globals, imports, lumina, lvars, memory, script, search, segments, strings, structs, types,
     xrefs,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::ida::lock::is_process_running;
 use crate::ida::lock::release_mcp_lock;
 use crate::ida::observability::{
     emit_progress, ensure_not_cancelled, ProgressHeartbeat, OPEN_IDB_PROGRESS_TOTAL,
     SINGLE_PHASE_PROGRESS_TOTAL,
 };
 #[cfg(target_os = "windows")]
-use crate::ida::registry_isolation::IsolatedWindowsRegistry;
+use crate::ida::registry_isolation::{
+    process_is_running as is_process_running, IsolatedWindowsRegistry,
+};
 use crate::ida::request::IdaRequest;
 use crate::ida::types::{ConditionalCloseResult, DatabaseGeneration, OpenedDatabase};
 
 const AUTO_USE_LUMINA_REGISTRY_VALUE: &str = "AutoUseLumina";
+const ISOLATED_IDAUSR_PREFIX: &str = "ida-mcp-idausr-";
 
 unsafe extern "C" {
     fn qsetenv(varname: *const c_char, value: *const c_char) -> bool;
@@ -281,6 +286,76 @@ fn ida_user_dir_source() -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Pid of the worker that created an isolated IDA user directory, read from
+/// the `ida-mcp-idausr-<pid>-<nanos>-<attempt>` name `unique_temp_idausr_dir`
+/// gives it. Any other name returns `None`.
+fn isolated_idausr_owner(name: &OsStr) -> Option<u32> {
+    let rest = name.to_str()?.strip_prefix(ISOLATED_IDAUSR_PREFIX)?;
+    let mut parts = rest.split('-');
+    let (pid, nanos, attempt) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(nanos) || !all_digits(attempt) {
+        return None;
+    }
+    // Zero and values past `i32::MAX` name a process group to `kill`, never
+    // one process, so they cannot be a worker's pid.
+    pid.parse::<u32>()
+        .ok()
+        .filter(|pid| *pid != 0 && i32::try_from(*pid).is_ok())
+}
+
+/// Remove isolated IDA user directories under `base` whose worker has exited.
+///
+/// A worker removes its own directory when it shuts down, but one that is
+/// killed or force-exits cannot (#64). A reused pid only delays removal until
+/// that process exits too.
+fn remove_abandoned_idausr_dirs(base: &Path, is_running: impl Fn(u32) -> bool) {
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) => {
+            debug!(
+                directory = %base.display(),
+                error = %err,
+                "Could not scan for abandoned IDA user directories"
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = isolated_idausr_owner(&entry.file_name()) else {
+            continue;
+        };
+        let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
+        if !is_dir || is_running(pid) {
+            continue;
+        }
+        let path = entry.path();
+        match fs::remove_dir_all(&path) {
+            Ok(()) => info!(path = %path.display(), pid, "Removed abandoned IDA user directory"),
+            Err(err) => debug!(
+                path = %path.display(),
+                error = %err,
+                "Failed to remove abandoned IDA user directory"
+            ),
+        }
+    }
+}
+
+/// Run the sweep off the startup path. Deleting a large backlog must not use
+/// up the time the parent allows a worker to answer its first request.
+fn spawn_abandoned_idausr_sweep() {
+    let base = std::env::temp_dir();
+    let spawned = std::thread::Builder::new()
+        .name("idausr-sweep".to_string())
+        .spawn(move || remove_abandoned_idausr_dirs(&base, is_process_running));
+    if let Err(err) = spawned {
+        warn!(error = %err, "Could not start the sweep for abandoned IDA user directories");
+    }
+}
+
 fn unique_temp_idausr_dir() -> Result<PathBuf, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -290,7 +365,7 @@ fn unique_temp_idausr_dir() -> Result<PathBuf, String> {
     let pid = std::process::id();
 
     for attempt in 0..32 {
-        let candidate = base.join(format!("ida-mcp-idausr-{pid}-{now}-{attempt}"));
+        let candidate = base.join(format!("{ISOLATED_IDAUSR_PREFIX}{pid}-{now}-{attempt}"));
         match fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -426,6 +501,7 @@ fn prepare_isolated_idausr(sdk_version: (i32, i32)) -> Result<Option<IsolatedIda
         return Ok(None);
     }
 
+    spawn_abandoned_idausr_sweep();
     let path = unique_temp_idausr_dir()?;
     let source = ida_user_dir_source()?;
     if let Some(source) = source.as_ref() {
@@ -2471,8 +2547,8 @@ mod tests {
 
     use crate::error::ToolError;
     use crate::ida::loop_impl::{
-        check_version_mismatch, configure_lumina, first_ida_user_dir, require_generation,
-        should_check_license_expiry,
+        check_version_mismatch, configure_lumina, first_ida_user_dir, isolated_idausr_owner,
+        remove_abandoned_idausr_dirs, require_generation, should_check_license_expiry,
     };
     use crate::ida::types::DatabaseGeneration;
 
@@ -2568,6 +2644,65 @@ mod tests {
     #[test]
     fn license_expiry_preflight_skipped_for_ida_94() {
         assert!(!should_check_license_expiry((9, 4)));
+    }
+
+    #[test]
+    fn isolated_idausr_owner_reads_only_names_this_server_creates() {
+        let owner = |name: &str| isolated_idausr_owner(OsStr::new(name));
+        assert_eq!(
+            owner("ida-mcp-idausr-4242-1796705415313726000-0"),
+            Some(4242)
+        );
+        assert_eq!(owner("ida-mcp-idausr-0-1796705415313726000-0"), None);
+        assert_eq!(
+            owner("ida-mcp-idausr-4294967295-1796705415313726000-0"),
+            None
+        );
+        assert_eq!(owner("ida-mcp-idausr-4242-1796705415313726000"), None);
+        assert_eq!(
+            owner("ida-mcp-idausr-4242-1796705415313726000-0-extra"),
+            None
+        );
+        assert_eq!(owner("ida-mcp-idausr-4242-notatime-0"), None);
+        assert_eq!(owner("ida-mcp-idausr-abc-1796705415313726000-0"), None);
+        assert_eq!(owner("ida-mcp-dsc-4242-1796705415313726000-0"), None);
+    }
+
+    #[test]
+    fn abandoned_idausr_sweep_removes_only_dead_workers_directories() {
+        let base = std::env::temp_dir().join(format!(
+            "ida-mcp-sweep-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock is after the epoch")
+                .as_nanos()
+        ));
+        let dead = base.join("ida-mcp-idausr-111-1-0");
+        let live = base.join("ida-mcp-idausr-222-1-0");
+        let unrelated = base.join("ida-mcp-idausr-notapid-1-0");
+        let file = base.join("ida-mcp-idausr-333-1-0");
+        for dir in [&dead, &live, &unrelated] {
+            std::fs::create_dir_all(dir.join("cfg")).expect("create test directory");
+            std::fs::write(dir.join("cfg").join("ida.cfg"), b"x").expect("write test file");
+        }
+        std::fs::write(&file, b"x").expect("write test file");
+
+        remove_abandoned_idausr_dirs(&base, |pid| pid == 222);
+
+        let remaining = (
+            dead.exists(),
+            live.exists(),
+            unrelated.exists(),
+            file.exists(),
+        );
+        std::fs::remove_dir_all(&base).expect("remove test directory");
+        assert_eq!(remaining, (false, true, true, true));
+    }
+
+    #[test]
+    fn abandoned_idausr_sweep_ignores_a_missing_temp_directory() {
+        remove_abandoned_idausr_dirs(Path::new("/nonexistent/ida-mcp-sweep"), |_| false);
     }
 
     #[test]
