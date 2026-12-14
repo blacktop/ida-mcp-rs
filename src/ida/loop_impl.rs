@@ -488,12 +488,10 @@ fn copy_symlink_target(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn copy_ida_user_state(src: &Path, dst: &Path) -> Result<(), String> {
-    // Exclude the top-level `plugins/` directory from the isolated headless
-    // runtime. The live registry state caused the 9.4 `ida.reg` timeout; user
-    // plugins are separate process-local side effects that should not be loaded
-    // by the temporary runtime copy. Nested `plugins` directories are harmless
-    // and copied normally.
-    copy_dir_contents(src, dst, Some(&|name: &OsStr| name == "plugins"))
+    // Headless workers must not load user plugins or duplicate the Hex-Rays
+    // MCP server's session traces under IDAUSR/mcp (#64).
+    let skip = |name: &OsStr| name == "plugins" || name == "mcp";
+    copy_dir_contents(src, dst, Some(&skip))
 }
 
 fn prepare_isolated_idausr(sdk_version: (i32, i32)) -> Result<Option<IsolatedIdaUserDir>, String> {
@@ -2543,12 +2541,14 @@ fn check_version_mismatch(
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     use crate::error::ToolError;
     use crate::ida::loop_impl::{
-        check_version_mismatch, configure_lumina, first_ida_user_dir, isolated_idausr_owner,
-        remove_abandoned_idausr_dirs, require_generation, should_check_license_expiry,
+        check_version_mismatch, configure_lumina, copy_ida_user_state, first_ida_user_dir,
+        isolated_idausr_owner, remove_abandoned_idausr_dirs, require_generation,
+        should_check_license_expiry, unique_temp_idausr_dir,
     };
     use crate::ida::types::DatabaseGeneration;
 
@@ -2644,6 +2644,36 @@ mod tests {
     #[test]
     fn license_expiry_preflight_skipped_for_ida_94() {
         assert!(!should_check_license_expiry((9, 4)));
+    }
+
+    #[test]
+    fn isolated_profile_skips_only_top_level_mcp_and_plugins() {
+        let base = unique_temp_idausr_dir().expect("create test directory");
+        let src = base.join("source");
+        let dst = base.join("worker");
+        fs::create_dir(&dst).expect("create worker profile");
+        let retained = ["cfg/mcp", "cfg/plugins", "mcp-extra"];
+        for dir in ["mcp/sessions", "plugins"].into_iter().chain(retained) {
+            let path = src.join(dir);
+            fs::create_dir_all(&path).expect("create profile subdirectory");
+            fs::write(path.join("marker"), b"test").expect("write profile marker");
+        }
+
+        copy_ida_user_state(&src, &dst).expect("copy worker profile");
+
+        for dir in ["mcp", "plugins"] {
+            assert!(
+                !dst.join(dir).try_exists().expect("inspect worker profile"),
+                "{dir}"
+            );
+        }
+        for dir in retained {
+            assert_eq!(
+                fs::read(dst.join(dir).join("marker")).expect("read marker"),
+                b"test"
+            );
+        }
+        fs::remove_dir_all(base).expect("remove test directory");
     }
 
     #[test]
